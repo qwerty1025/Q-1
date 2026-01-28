@@ -1,0 +1,708 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>五寮尖羊奶 - 戰情配送系統 V6</title>
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+    
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-database-compat.js"></script>
+    
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        status: { done: '#dcfce7', defer: '#dbeafe', leave: '#f3f4f6', swap: '#f3e8ff' },
+                        brand: { bottle: '#10b981', bulk: '#f59e0b' }
+                    },
+                    fontSize: { 'xxs': '0.65rem' }
+                }
+            }
+        }
+    </script>
+    <style>
+        body { background-color: #f8fafc; -webkit-tap-highlight-color: transparent; }
+        [v-cloak] { display: none; }
+        
+        /* 卡片選中特效 */
+        .card-selected { border: 2px solid #334155 !important; transform: scale(0.98); }
+
+        /* 狀態背景 */
+        .bg-done { background-color: #dcfce7; border-color: #86efac; }
+        .bg-defer { background-color: #dbeafe; border-color: #93c5fd; }
+        .bg-leave { background-color: #e5e7eb; border-color: #d1d5db; opacity: 0.6; filter: grayscale(1); }
+        .bg-swap { background-color: #f3e8ff; border-color: #d8b4fe; }
+        
+        .text-done { color: #14532d; text-decoration: line-through; }
+        .text-leave { color: #6b7280; text-decoration: line-through; }
+        
+        /* 高密度儀表板表格樣式 */
+        .dense-table td { padding: 4px 2px; text-align: center; border-right: 1px solid rgba(255,255,255,0.1); }
+        .dense-table td:last-child { border-right: none; }
+        .dense-table input { background: rgba(0,0,0,0.2); border: none; text-align: center; width: 100%; color: #fbbf24; font-weight: bold; border-radius: 4px; }
+        .dense-table input:focus { outline: 1px solid #fbbf24; background: rgba(0,0,0,0.4); }
+
+        /* 滾動條隱藏 */
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+    </style>
+</head>
+<body class="h-screen overflow-hidden flex flex-col text-slate-800">
+
+<div id="app" v-cloak class="h-full flex flex-col relative">
+
+    <header class="bg-slate-900 text-white shadow-md z-30 flex-none flex flex-col">
+        
+        <div class="px-3 py-2 flex justify-between items-center border-b border-slate-700">
+            <div class="flex items-center gap-3">
+                <button @click="toggleSidebar" class="text-slate-300 p-1 active:bg-slate-700 rounded transition">
+                    <i class="fas fa-bars text-lg"></i>
+                </button>
+                <div>
+                    <h1 class="text-base font-bold text-white leading-none">五寮尖戰情 V6</h1>
+                    <div class="flex items-center gap-2 mt-1">
+                        <span class="text-[10px] font-mono bg-slate-700 px-1 rounded text-slate-300">{{ currentYMD }}</span>
+                        <span class="text-[10px] font-bold text-emerald-400">週{{ weekDays[currentDayIndex] }}</span>
+                    </div>
+                </div>
+            </div>
+            
+            <div class="text-right">
+                <div class="text-xl font-black text-slate-600 leading-none relative">
+                    {{ progressPercent }}<span class="text-[10px]">%</span>
+                    <span class="absolute top-0 right-0 text-white clip-text" :style="{clipPath: `inset(0 ${100-progressPercent}% 0 0)`}">
+                        {{ progressPercent }}<span class="text-[10px]">%</span>
+                    </span>
+                </div>
+            </div>
+        </div>
+
+        <div class="p-2 text-[10px] overflow-x-auto">
+            <table class="w-full dense-table table-fixed border-collapse">
+                <thead>
+                    <tr class="text-slate-400 border-b border-slate-700">
+                        <th class="w-12 text-left pb-1">項目/週</th>
+                        <th v-for="(d, i) in weekDays" :key="i" class="pb-1" :class="{'text-emerald-400 font-bold': i === currentDayIndex}">{{ d }}</th>
+                    </tr>
+                </thead>
+                <tbody class="font-mono">
+                    <tr class="bg-slate-800/50">
+                        <td class="text-slate-400 font-bold">總需(L)</td>
+                        <td v-for="(v, i) in weeklyStats.total" :key="i" :class="{'text-white': i===currentDayIndex, 'text-slate-500': i!==currentDayIndex}">
+                            {{ v.toFixed(0) }}
+                        </td>
+                    </tr>
+                    <tr>
+                        <td class="text-emerald-500 font-bold">晨間(瓶)</td>
+                        <td v-for="(v, i) in weeklyStats.bottles" :key="i" :class="{'text-white': i===currentDayIndex, 'text-slate-500': i!==currentDayIndex}">
+                            {{ v }}
+                        </td>
+                    </tr>
+                    <tr>
+                        <td class="text-orange-500 font-bold">業務(包)</td>
+                        <td v-for="(v, i) in weeklyStats.bulk" :key="i" :class="{'text-white': i===currentDayIndex, 'text-slate-500': i!==currentDayIndex}">
+                            {{ v }}
+                        </td>
+                    </tr>
+                    <tr class="border-t border-slate-700/50">
+                        <td class="text-blue-400 font-bold">早班收</td>
+                        <td v-for="(d, i) in weekDays" :key="i">
+                            <input v-if="i === currentDayIndex" type="tel" v-model.lazy="harvest.morning" placeholder="-">
+                            <span v-else class="text-slate-600">-</span>
+                        </td>
+                    </tr>
+                    <tr>
+                        <td class="text-indigo-400 font-bold">晚班收</td>
+                        <td v-for="(d, i) in weekDays" :key="i">
+                            <input v-if="i === currentDayIndex" type="tel" v-model.lazy="harvest.evening" placeholder="-">
+                            <span v-else class="text-slate-600">-</span>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+
+        <div class="px-2 pb-2 flex gap-2 overflow-x-auto no-scrollbar">
+            <div v-if="activeTab === 'bottle'" class="flex gap-2">
+                <button v-for="(count, flavor) in dailyFlavorCounts" :key="flavor" 
+                     @click="toggleFlavorFilter(flavor)"
+                     class="flex items-center gap-1 px-2 py-1 rounded-full text-[10px] font-bold border transition-all"
+                     :style="{ 
+                         backgroundColor: isFlavorHidden(flavor) ? '#334155' : getFlavorColor(flavor), 
+                         color: isFlavorHidden(flavor) ? '#94a3b8' : 'white',
+                         borderColor: isFlavorHidden(flavor) ? '#475569' : getFlavorColor(flavor)
+                     }">
+                    <span>{{ getFlavorName(flavor) }}</span>
+                    <span class="bg-black/20 px-1 rounded-full">{{ count }}</span>
+                </button>
+            </div>
+            <div v-else class="flex gap-2">
+                <div class="text-xs text-slate-400 flex items-center">今日業務統計:</div>
+                <div v-for="(count, type) in dailyBulkCounts" :key="type"
+                     class="flex items-center gap-1 px-2 py-1 rounded border border-slate-600 text-slate-300 text-[10px]">
+                    <span>{{ getBulkLabel(type) }}</span>
+                    <span class="font-mono font-bold text-white">{{ count }}</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="grid grid-cols-2 text-center text-sm font-bold border-t border-slate-700 bg-slate-800">
+            <button @click="activeTab = 'bottle'" 
+                class="py-3 border-b-2 transition-colors duration-200"
+                :class="activeTab === 'bottle' ? 'border-emerald-500 text-emerald-400 bg-slate-700' : 'border-transparent text-slate-500'">
+                <i class="fas fa-wine-bottle mr-1"></i> 晨間配送 ({{ bottleOrders.length }})
+            </button>
+            <button @click="activeTab = 'bulk'" 
+                class="py-3 border-b-2 transition-colors duration-200"
+                :class="activeTab === 'bulk' ? 'border-orange-500 text-orange-400 bg-slate-700' : 'border-transparent text-slate-500'">
+                <i class="fas fa-box-open mr-1"></i> 業務/家庭 ({{ bulkOrders.length }})
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 overflow-y-auto p-2 pb-32 bg-slate-50">
+        
+        <div v-if="isLoading" class="flex flex-col items-center justify-center pt-20 text-slate-400 gap-3">
+            <i class="fas fa-circle-notch fa-spin text-emerald-500 text-3xl"></i>
+            <span class="text-xs">同步雙軌數據中...</span>
+        </div>
+
+        <div v-else class="grid grid-cols-3 gap-1.5">
+            <div v-for="order in currentTabOrders" :key="order.id"
+                 @click="selectCard(order)"
+                 class="rounded-lg p-2 shadow-sm border border-slate-200 flex flex-col justify-between min-h-[90px] transition-all duration-150 select-none relative overflow-hidden bg-white"
+                 :class="[
+                    selectedOrderId === order.id ? 'card-selected' : '',
+                    getStatusBgClass(order.status)
+                 ]">
+                
+                <div class="text-[9px] font-bold tracking-wide opacity-60 mb-1 truncate">
+                    {{ order.district || '未登記' }}
+                </div>
+                
+                <div class="mb-2 relative">
+                    <div class="text-xs font-bold leading-tight line-clamp-2"
+                         :class="{'text-done': order.status === 'done', 'text-leave': order.status === 'leave'}">
+                        {{ order.name }}
+                    </div>
+                    <div class="text-[8px] text-slate-400 font-mono">{{ order.uuid }}</div>
+                </div>
+
+                <div class="flex flex-wrap gap-1 content-end mt-auto" :class="{'opacity-30': order.status === 'done' || order.status === 'leave'}">
+                    <template v-if="order.type === 'bottle'">
+                        <template v-for="(qty, key) in order.items" :key="key">
+                            <div v-if="qty > 0 && !isFlavorHidden(key)" 
+                                 class="h-4 min-w-[16px] px-1 rounded-full flex items-center justify-center text-[9px] text-white font-bold shadow-sm"
+                                 :style="{ backgroundColor: getFlavorColor(key) }">
+                                {{ qty }}
+                            </div>
+                        </template>
+                    </template>
+                    <template v-else>
+                        <template v-for="(qty, key) in order.items" :key="key">
+                            <div v-if="qty > 0" 
+                                 class="h-4 px-1 rounded border flex items-center justify-center text-[8px] font-bold shadow-sm bg-white"
+                                 :class="getBulkClass(key)">
+                                {{ getBulkLabel(key) }}{{ qty }}
+                            </div>
+                        </template>
+                    </template>
+                </div>
+                
+                <div v-if="order.timestamp && order.status === 'done'" class="absolute top-1 right-1 text-[8px] font-mono font-bold text-emerald-700 opacity-60 bg-emerald-100 px-1 rounded">
+                    {{ formatTime(order.timestamp) }}
+                </div>
+            </div>
+        </div>
+        
+        <div class="h-10"></div>
+    </main>
+
+    <div class="bg-white border-t border-slate-200 shadow-[0_-5px_15px_rgba(0,0,0,0.05)] z-40 pb-safe fixed bottom-0 left-0 right-0">
+        <div v-if="!selectedOrderId" class="h-16 flex items-center justify-center text-slate-300 gap-2 text-sm">
+            <i class="fas fa-hand-pointer animate-bounce"></i> 選擇卡片回報狀態
+        </div>
+
+        <div v-else class="grid grid-cols-4 gap-2 p-2">
+            <button @click="updateStatus('done')" class="h-14 rounded-lg bg-emerald-500 text-white shadow shadow-emerald-200 active:scale-95 transition flex flex-col items-center justify-center gap-0.5">
+                <i class="fas fa-check text-lg"></i>
+                <span class="text-[10px] font-bold">送達</span>
+            </button>
+            <button @click="updateStatus('defer')" class="h-14 rounded-lg bg-blue-50 text-blue-600 border border-blue-100 active:scale-95 transition flex flex-col items-center justify-center gap-0.5">
+                <i class="fas fa-clock text-base"></i>
+                <span class="text-[10px] font-bold">延後</span>
+            </button>
+            <button @click="updateStatus('leave')" class="h-14 rounded-lg bg-slate-100 text-slate-500 border border-slate-200 active:scale-95 transition flex flex-col items-center justify-center gap-0.5">
+                <i class="fas fa-ban text-base"></i>
+                <span class="text-[10px] font-bold">請假</span>
+            </button>
+            <button @click="updateStatus('swap')" class="h-14 rounded-lg bg-purple-50 text-purple-600 border border-purple-100 active:scale-95 transition flex flex-col items-center justify-center gap-0.5">
+                <i class="fas fa-exchange-alt text-base"></i>
+                <span class="text-[10px] font-bold">調貨</span>
+            </button>
+        </div>
+    </div>
+
+    <div v-if="showLogModal" class="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4">
+        <div class="bg-white rounded-xl w-full max-w-sm overflow-hidden shadow-2xl">
+            <div class="bg-slate-800 text-white p-3 flex justify-between items-center">
+                <h3 class="font-bold"><i class="fas fa-pen-nib mr-2"></i>獨立配送日誌</h3>
+                <button @click="showLogModal = false" class="text-slate-400"><i class="fas fa-times"></i></button>
+            </div>
+            <div class="p-4">
+                <textarea v-model="logNote" class="w-full h-32 p-3 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none resize-none" placeholder="輸入配送異常、備註或特殊事件..."></textarea>
+                <div class="mt-4 flex gap-2">
+                    <button @click="saveManualLog" class="flex-1 bg-emerald-500 text-white py-2 rounded-lg font-bold shadow-md active:scale-95 transition">
+                        儲存並上傳
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div v-if="isSidebarOpen" class="fixed inset-0 z-50 flex">
+        <div class="absolute inset-0 bg-slate-900/60 backdrop-blur-sm transition-opacity" @click="toggleSidebar"></div>
+        <div class="relative bg-white w-4/5 max-w-xs h-full shadow-2xl flex flex-col transform transition-transform">
+            <div class="p-5 bg-slate-800 text-white">
+                <h2 class="font-bold text-lg mb-1">功能選單</h2>
+                <p class="text-xs text-slate-400">目前類別: {{ activeTab === 'bottle' ? '晨間配送' : '業務家庭' }}</p>
+            </div>
+            
+            <button @click="openLogModal" class="m-3 p-3 bg-indigo-50 text-indigo-700 rounded-lg border border-indigo-200 font-bold text-sm flex items-center justify-center gap-2 shadow-sm active:scale-95 transition">
+                <i class="fas fa-edit"></i> 填寫獨立配送日誌
+            </button>
+
+            <div class="px-4 py-2">
+                <h3 class="text-xs font-bold text-slate-400 mb-2 uppercase">資料管理 ({{ activeTab === 'bottle' ? '晨間' : '業務' }})</h3>
+                <button @click="archiveAndReset" class="w-full py-2 bg-red-50 text-red-600 border border-red-200 rounded-lg text-xs font-bold flex items-center justify-center gap-2 active:scale-95 transition">
+                    <i class="fas fa-archive"></i> 上傳封存並重置當日
+                </button>
+            </div>
+
+            <div class="flex-1 overflow-y-auto p-4 bg-slate-50 border-t border-slate-200">
+                <h3 class="text-xs font-bold text-slate-500 mb-3">本日配送紀錄</h3>
+                
+                <div v-if="logs.length === 0" class="text-center text-slate-400 text-xs py-5">
+                    尚無紀錄
+                </div>
+
+                <div class="space-y-3 pl-2 border-l-2 border-slate-200">
+                    <div v-for="log in logs" :key="log.id" class="relative pl-4">
+                        <div class="absolute -left-[5px] top-1.5 w-2 h-2 rounded-full" 
+                             :class="{'bg-emerald-500': log.action==='done', 'bg-indigo-400': log.type === 'manual', 'bg-slate-400': log.action==='leave'}"></div>
+                        
+                        <div class="flex items-baseline justify-between">
+                            <span class="text-[10px] text-slate-400 font-mono">{{ formatTime(log.timestamp) }}</span>
+                            <span class="text-[10px] bg-slate-200 px-1 rounded text-slate-500" v-if="log.action">{{ getActionName(log.action) }}</span>
+                        </div>
+                        
+                        <div class="text-xs font-bold text-slate-700 mt-0.5">
+                            {{ log.customerName || '手動日誌' }}
+                        </div>
+                        
+                        <div v-if="log.type === 'manual'" class="text-xs text-slate-600 bg-white p-1 border border-slate-200 rounded mt-1">
+                            {{ log.note }}
+                        </div>
+                        <div v-else-if="log.details" class="flex flex-wrap gap-1 mt-1">
+                            <span v-for="(q, k) in log.details" :key="k" class="text-[9px] px-1 rounded-full text-white font-bold" :style="{backgroundColor: getFlavorColor(k) || '#94a3b8'}">
+                                {{k}}:{{q}}
+                            </span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+</div>
+
+<script>
+    const { createApp, ref, computed, watch, onMounted } = Vue;
+
+    // Firebase Config
+    const firebaseConfig = {
+        apiKey: "AIzaSyB6D9vh6J2mdnjz2VXEVe99oi7oLF-irFo",
+        authDomain: "crm-ts-1225-001.firebaseapp.com",
+        databaseURL: "https://crm-ts-1225-001-default-rtdb.firebaseio.com",
+        projectId: "crm-ts-1225-001",
+        storageBucket: "crm-ts-1225-001.firebasestorage.app",
+        messagingSenderId: "925760221722",
+        appId: "1:925760221722:web:1aeda0b82f1f16b8dcd7a3"
+    };
+
+    let db;
+    try {
+        firebase.initializeApp(firebaseConfig);
+        db = firebase.database();
+    } catch (e) { console.error("Firebase Init Error:", e); }
+
+    const SHEET_URLS = {
+        BOTTLE: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vQF9dZUNtfJjbPIf4_3wvrJoVIv7WxGrXKEit9V0ou25BA9L1lMCEjqykH41p3f2MZc2b02nMLJXnrw/pub?gid=216467280&single=true&output=csv',
+        BULK: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vQF9dZUNtfJjbPIf4_3wvrJoVIv7WxGrXKEit9V0ou25BA9L1lMCEjqykH41p3f2MZc2b02nMLJXnrw/pub?gid=1337688492&single=true&output=csv'
+    };
+
+    createApp({
+        setup() {
+            // State
+            const isLoading = ref(true);
+            const isSidebarOpen = ref(false);
+            const showLogModal = ref(false);
+            const selectedOrderId = ref(null);
+            const activeTab = ref('bottle'); // 'bottle' or 'bulk' (Point 6: Separate)
+            const logNote = ref('');
+            const hiddenFlavors = ref([]); // 用於切換顏色顯示
+
+            // Date
+            const weekDays = ['一', '二', '三', '四', '五', '六', '日'];
+            const currentDayIndex = ref(0); 
+            const currentYMD = ref(''); 
+
+            // Data
+            const rawOrders = ref([]);
+            const statusMap = ref({}); 
+            const logs = ref([]);
+            
+            // Point 7: Harvest Data (Morning/Evening)
+            const harvest = ref({ morning: '', evening: '' });
+
+            // Configs
+            const flavorColors = {
+                original: '#4CAF50', sweet: '#E53935', choc: '#795548', straw: '#E91E63', sugar: '#FF9800'
+            };
+            const flavorNames = {
+                original: '原味', sweet: '甜味', choc: '巧克力', straw: '草莓', sugar: '微甜'
+            };
+
+            // --- Methods ---
+
+            const initDate = () => {
+                const today = new Date();
+                const jsDay = today.getDay(); 
+                const targetIdx = jsDay === 0 ? 6 : jsDay - 1;
+                setDateByWeekIndex(targetIdx);
+            };
+
+            const setDateByWeekIndex = (idx) => {
+                const today = new Date();
+                const currentJsDay = today.getDay() === 0 ? 7 : today.getDay();
+                const targetJsDay = idx + 1;
+                const diff = targetJsDay - currentJsDay;
+                const targetDate = new Date(today);
+                targetDate.setDate(today.getDate() + diff);
+                
+                currentDayIndex.value = idx;
+                const y = targetDate.getFullYear();
+                const m = String(targetDate.getMonth() + 1).padStart(2, '0');
+                const d = String(targetDate.getDate()).padStart(2, '0');
+                currentYMD.value = `${y}-${m}-${d}`;
+            };
+
+            const parseNum = (v) => v ? parseInt(v.toString().replace(/２/g,'2').trim()) || 0 : 0;
+
+            const parseBottleCSV = (text) => {
+                const lines = text.trim().split('\n');
+                const result = [];
+                for (let i = 1; i < lines.length; i++) {
+                    const row = lines[i].split(',');
+                    if (row.length < 2) continue;
+                    
+                    let uuid = row.find(c => c.trim().startsWith('m'))?.trim() || `m_unk_${i}`;
+                    // Point 4: Default '未登記'
+                    let district = row[0].replace(/"/g,'').trim();
+                    if(!district) district = ""; 
+
+                    const entry = {
+                        id: uuid, type: 'bottle', district, name: row[1].replace(/"/g,'').trim(), uuid, weekly: [] 
+                    };
+                    
+                    for (let d = 0; d < 7; d++) {
+                        const s = 2 + (d * 5); 
+                        if (row[s] === undefined) break;
+                        entry.weekly.push({
+                            original: parseNum(row[s]),
+                            sweet: parseNum(row[s+1]),
+                            choc: parseNum(row[s+2]),
+                            straw: parseNum(row[s+3]),
+                            sugar: parseNum(row[s+4]),
+                        });
+                    }
+                    result.push(entry);
+                }
+                return result;
+            };
+
+            const parseBulkCSV = (text) => {
+                const lines = text.trim().split('\n');
+                const result = [];
+                for (let i = 1; i < lines.length; i++) {
+                    const row = lines[i].split(',');
+                    if (row.length < 2) continue;
+
+                    let uuid = row.find(c => /^[SVF]/i.test(c.trim()))?.trim() || `bulk_${i}`;
+                    let district = row[0].replace(/"/g,'').trim();
+                    if(!district) district = "";
+
+                    const entry = {
+                        id: uuid, type: 'bulk', district, name: row[1].replace(/"/g,'').trim(), uuid, weekly: []
+                    };
+
+                    const startIndex = 2; 
+                    const itemsPerDay = 4;
+                    for (let d = 0; d < 7; d++) {
+                        if (d > 4) { // 假設週末無業務單
+                            entry.weekly.push({ big:0, gold:0, mid:0, special:0 });
+                            continue;
+                        }
+                        const s = startIndex + (d * itemsPerDay);
+                        if (row[s] === undefined) {
+                             entry.weekly.push({ big:0, gold:0, mid:0, special:0 });
+                             continue;
+                        }
+                        entry.weekly.push({
+                            big: parseNum(row[s]), gold: parseNum(row[s+1]), mid: parseNum(row[s+2]), special: parseNum(row[s+3])
+                        });
+                    }
+                    result.push(entry);
+                }
+                return result;
+            };
+
+            const fetchAllData = async () => {
+                isLoading.value = true;
+                try {
+                    const [res1, res2] = await Promise.all([
+                        fetch(SHEET_URLS.BOTTLE).then(r => r.text()),
+                        fetch(SHEET_URLS.BULK).then(r => r.text())
+                    ]);
+                    rawOrders.value = [...parseBottleCSV(res1), ...parseBulkCSV(res2)];
+                } catch (err) { alert("讀取錯誤"); } finally { isLoading.value = false; }
+            };
+
+            const fetchStatus = () => {
+                if (!db) return;
+                const dateKey = currentYMD.value;
+                
+                db.ref(`delivery_records/${dateKey}/orders`).on('value', (snapshot) => {
+                    statusMap.value = snapshot.val() || {};
+                });
+                db.ref(`delivery_records/${dateKey}/logs`).on('value', (snapshot) => {
+                    const data = snapshot.val();
+                    logs.value = data ? Object.values(data).sort((a,b) => b.timestamp - a.timestamp) : [];
+                });
+                // Point 7: Sync Harvest
+                db.ref(`delivery_records/${dateKey}/harvest`).on('value', (snap) => {
+                    const val = snap.val();
+                    if (val) {
+                        harvest.value.morning = val.morning || '';
+                        harvest.value.evening = val.evening || '';
+                    } else {
+                        harvest.value = { morning: '', evening: '' };
+                    }
+                });
+            };
+
+            const updateStatus = (status) => {
+                if (!selectedOrderId.value || !db) return;
+                const dateKey = currentYMD.value;
+                const oid = selectedOrderId.value;
+                const order = currentTabOrders.value.find(c => c.id === oid);
+                const timestamp = Date.now();
+
+                db.ref(`delivery_records/${dateKey}/orders/${oid}`).set({ status, timestamp });
+
+                // Point 8: Format Log (items included)
+                // Filter out zero quantity items for log
+                const details = {};
+                for (const [k, v] of Object.entries(order.items)) {
+                    if (v > 0) details[k] = v;
+                }
+
+                db.ref(`delivery_records/${dateKey}/logs`).push({
+                    timestamp,
+                    customerId: oid,
+                    customerName: order.name,
+                    action: status,
+                    details: details,
+                    type: 'order'
+                });
+                
+                selectedOrderId.value = null;
+            };
+
+            // Point 3: Save Manual Log
+            const saveManualLog = () => {
+                if (!logNote.value.trim() || !db) return;
+                const dateKey = currentYMD.value;
+                const timestamp = Date.now();
+                
+                db.ref(`delivery_records/${dateKey}/logs`).push({
+                    timestamp,
+                    type: 'manual',
+                    note: logNote.value.trim()
+                });
+                logNote.value = '';
+                showLogModal.value = false;
+            };
+
+            // Point 9: Archive and Reset
+            const archiveAndReset = () => {
+                if(!confirm('確認封存並重置？這將清除今日此分類的配送狀態。')) return;
+                
+                const dateKey = currentYMD.value;
+                // Only reset orders belonging to current active tab
+                const idsToReset = currentTabOrders.value.map(o => o.id);
+                
+                // Fetch current status, archive it to another node (optional), then remove
+                // Here we simply remove the status to "Reset" as requested
+                const updates = {};
+                idsToReset.forEach(id => {
+                    updates[`delivery_records/${dateKey}/orders/${id}`] = null;
+                });
+                
+                db.ref().update(updates)
+                    .then(() => alert('重置完成，可進行下一輪配送。'))
+                    .catch(e => alert('錯誤: ' + e.message));
+            };
+
+            watch(harvest, (newVal) => {
+                if (!db || !currentYMD.value) return;
+                db.ref(`delivery_records/${currentYMD.value}/harvest`).set(newVal);
+            }, { deep: true });
+
+            // --- Computed ---
+
+            const bottleOrders = computed(() => {
+                return rawOrders.value.filter(o => o.type === 'bottle' && o.weekly[currentDayIndex.value] && Object.values(o.weekly[currentDayIndex.value]).reduce((a,b)=>a+b,0) > 0);
+            });
+
+            const bulkOrders = computed(() => {
+                return rawOrders.value.filter(o => o.type === 'bulk' && o.weekly[currentDayIndex.value] && Object.values(o.weekly[currentDayIndex.value]).reduce((a,b)=>a+b,0) > 0);
+            });
+
+            // Point 6: Separate Views
+            const currentTabOrders = computed(() => {
+                const list = activeTab.value === 'bottle' ? bottleOrders.value : bulkOrders.value;
+                return list.map(item => {
+                    const dbData = statusMap.value[item.id] || { status: 'pending' };
+                    return { ...item, status: dbData.status, timestamp: dbData.timestamp, items: item.weekly[currentDayIndex.value] };
+                });
+            });
+
+            // Point 5: High Density Stats
+            const weeklyStats = computed(() => {
+                const stats = {
+                    total: [0,0,0,0,0,0,0],
+                    bottles: [0,0,0,0,0,0,0],
+                    bulk: [0,0,0,0,0,0,0]
+                };
+                
+                rawOrders.value.forEach(order => {
+                    order.weekly.forEach((dayData, dayIdx) => {
+                        if (order.type === 'bottle') {
+                            const sum = Object.values(dayData).reduce((a,b)=>a+b,0);
+                            stats.bottles[dayIdx] += sum;
+                            stats.total[dayIdx] += (sum * 0.18); // 180g
+                        } else {
+                            // Bulk weights
+                            const w = (dayData.big||0)*0.95 + (dayData.gold||0)*0.5 + (dayData.mid||0)*0.5 + (dayData.special||0)*1.0;
+                            const count = (dayData.big||0) + (dayData.gold||0) + (dayData.mid||0) + (dayData.special||0);
+                            stats.bulk[dayIdx] += count;
+                            stats.total[dayIdx] += w;
+                        }
+                    });
+                });
+                return stats;
+            });
+
+            const dailyFlavorCounts = computed(() => {
+                const counts = { original:0, sweet:0, choc:0, straw:0, sugar:0 };
+                currentTabOrders.value.forEach(o => {
+                    if (o.type !== 'bottle') return;
+                    for(const k in counts) counts[k] += (o.items[k] || 0);
+                });
+                return counts;
+            });
+            
+            const dailyBulkCounts = computed(() => {
+                const counts = { big:0, gold:0, mid:0, special:0 };
+                currentTabOrders.value.forEach(o => {
+                    if (o.type !== 'bulk') return;
+                    for(const k in counts) counts[k] += (o.items[k] || 0);
+                });
+                return counts;
+            });
+
+            const progressPercent = computed(() => {
+                const total = currentTabOrders.value.length;
+                if (total === 0) return 0;
+                const done = currentTabOrders.value.filter(o => o.status !== 'pending').length;
+                return Math.round((done / total) * 100);
+            });
+
+            // UI Actions
+            const toggleSidebar = () => isSidebarOpen.value = !isSidebarOpen.value;
+            const openLogModal = () => { isSidebarOpen.value = false; showLogModal.value = true; };
+            const selectCard = (order) => selectedOrderId.value = (selectedOrderId.value === order.id ? null : order.id);
+            const toggleFlavorFilter = (f) => {
+                if(hiddenFlavors.value.includes(f)) hiddenFlavors.value = hiddenFlavors.value.filter(x=>x!==f);
+                else hiddenFlavors.value.push(f);
+            };
+            const isFlavorHidden = (f) => hiddenFlavors.value.includes(f);
+
+            const formatTime = (ts) => {
+                if (!ts) return '';
+                const d = new Date(ts);
+                return `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
+            };
+
+            const getActionName = (a) => ({ done: '送達', defer: '延後', leave: '請假', swap: '調貨' }[a] || a);
+            const getFlavorColor = (k) => flavorColors[k];
+            const getFlavorName = (k) => flavorNames[k];
+            const getBulkLabel = (k) => ({ big: '大', gold: '金', mid: '中', special: '特' }[k] || k);
+            const getBulkClass = (k) => ({
+                big: 'text-blue-700 border-blue-200 bg-blue-50',
+                gold: 'text-yellow-700 border-yellow-200 bg-yellow-50',
+                mid: 'text-orange-700 border-orange-200 bg-orange-50',
+                special: 'text-purple-700 border-purple-200 bg-purple-50'
+            }[k]);
+
+            const getStatusBgClass = (status) => {
+                if (status === 'done') return 'bg-done';
+                if (status === 'defer') return 'bg-defer';
+                if (status === 'leave') return 'bg-leave';
+                if (status === 'swap') return 'bg-swap';
+                return 'bg-white';
+            };
+
+            watch(currentYMD, () => {
+                if (db) {
+                    db.ref(`delivery_records`).off();
+                    fetchStatus();
+                }
+            });
+
+            onMounted(() => {
+                initDate();
+                fetchAllData();
+                fetchStatus();
+            });
+
+            return {
+                isLoading, isSidebarOpen, showLogModal, logNote, activeTab,
+                selectedOrderId, weekDays, currentDayIndex, currentYMD,
+                currentTabOrders, bottleOrders, bulkOrders, progressPercent, logs,
+                harvest, weeklyStats, dailyFlavorCounts, dailyBulkCounts,
+                toggleSidebar, openLogModal, saveManualLog, archiveAndReset,
+                selectCard, updateStatus, toggleFlavorFilter, isFlavorHidden,
+                formatTime, getActionName, getFlavorColor, getFlavorName, getBulkLabel, getBulkClass, getStatusBgClass
+            };
+        }
+    }).mount('#app');
+</script>
+</body>
+</html>
